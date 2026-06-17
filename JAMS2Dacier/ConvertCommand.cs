@@ -44,26 +44,14 @@ internal class ConvertCommand : Command
         }
 
         //
-        //  Read the method mapping configuration
+        //  Create converters
         //
-        string mappingPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "method-mapping.json");
-        if (!File.Exists(mappingPath))
-        {
-            Console.WriteLine($"Method mapping config not found: {mappingPath}");
-            return;
-        }
-
-        var methodMappings = new Dictionary<string, MethodMap>(StringComparer.OrdinalIgnoreCase);
-        using var methodMappingJson = System.Text.Json.JsonDocument.Parse(File.ReadAllText(mappingPath));
-        foreach (var element in methodMappingJson.RootElement.EnumerateArray())
-        {
-            // Deserialize each element into a Person object
-            var methodMap = JsonSerializer.Deserialize<MethodMap>(element.GetRawText());
-            if ((methodMap != null) && (!string.IsNullOrWhiteSpace(methodMap.MethodName)))
-            {
-                methodMappings[methodMap.MethodName] = methodMap;
-            }
-        }
+        int xmlFileCount = 0;
+        int v7Jobs = 0;
+        int v6Jobs = 0;
+        var convertV7 = new ConvertV7();
+        var convertV6 = new ConvertV6();
+        convertV7.InitializeMethodMappings();
 
         //
         //  Grab all XML files and convert them
@@ -72,22 +60,20 @@ internal class ConvertCommand : Command
         var xmlFiles = Directory.GetFiles(fullInputPath, "*.xml", SearchOption.AllDirectories);
         foreach (var xmlFile in xmlFiles)
         {
+            xmlFileCount++;
             var relPath = Path.GetRelativePath(inputDirectory, xmlFile);
             var outPath = Path.Combine(outputDirectory, Path.ChangeExtension(relPath, ".dacier.yaml"));
             Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
 
-            var yamlSerializer = new SerializerBuilder()
-                .ConfigureDefaultValuesHandling(DefaultValuesHandling.OmitNull | DefaultValuesHandling.OmitDefaults | DefaultValuesHandling.OmitEmptyCollections)
-                .Build();
-
             var doc = new System.Xml.XmlDocument();
             doc.Load(xmlFile);
             var jamsObjects = doc.DocumentElement;
-            if (jamsObjects == null || jamsObjects.Name != "JAMSObjects")
+            if (jamsObjects == null)
             {
-                Console.WriteLine($"Warning: The file {xmlFile} did not contain a <JAMSObjects>");
+                Console.WriteLine($"Warning: The file {xmlFile} did not contain a valid object");
                 continue;
             }
+
             var objNode = jamsObjects.FirstChild;
             if (objNode == null)
             {
@@ -95,137 +81,39 @@ internal class ConvertCommand : Command
                 continue;
             }
 
-            if (objNode.Name == "folder")
+            if (jamsObjects.Name == "JAMSObjects")
             {
-                // Folder handling
-                var folderWrapper = new YamlWrapper<Folder>();
-                folderWrapper.Kind = "folder";
-                folderWrapper.Metadata.Name = objNode.Attributes?["name"]?.Value ?? "(unknown)";
-                folderWrapper.Metadata.Description = objNode.SelectSingleNode("description")?.Value ?? string.Empty;
-                var tagList = objNode.Attributes?["tags"]?.Value?.Split(',').Select(t => t.Trim()).Where(t => !string.IsNullOrEmpty(t)).ToList();
-                ConvertParametersToVariables(objNode, folderWrapper.Spec);
-                using var writer = new StreamWriter(outPath);
-                yamlSerializer.Serialize(writer, folderWrapper);
+                convertV7.ConvertElement(objNode, relPath, outPath);
+                v7Jobs++;
             }
-            else if (objNode.Name == "job")
+            else if (jamsObjects.Name == "Jobs")
             {
-                var methodAttr = objNode.Attributes?["method"]?.Value;
-                var jobName = objNode.Attributes?["name"]?.Value ?? "(unknown)";
-                if (string.IsNullOrEmpty(methodAttr) || !methodMappings.TryGetValue(methodAttr, out var methodMap))
-                {
-                    Console.WriteLine($"Warning: Method '{methodAttr}' not found for job '{jobName}' in {relPath}");
-                    continue;
-                }
-                if (string.IsNullOrWhiteSpace(methodMap.TypeName))
-                {
-                    Console.WriteLine($"Warning: Method '{methodAttr}' is missing the TypeName for job '{jobName}' in {relPath}");
-                    continue;
-                }
-
-                var type = Type.GetType(methodMap.TypeName);
-                if (type == null)
-                {
-                    Console.WriteLine($"Warning: Dacier type '{methodMap.TypeName}' not found for method '{methodAttr}' in job '{jobName}'");
-                    continue;
-                }
-                var wrapperType = typeof(YamlWrapper<>).MakeGenericType(type);
-                var jobObj = Activator.CreateInstance(wrapperType);
-                if (jobObj == null)
-                {
-                    Console.WriteLine($"Warning: Unable to create an instance of '{methodMap.TypeName}' for method '{methodAttr}' in job '{jobName}'");
-                    continue;
-                }
-                if (type.GetCustomAttributes(typeof(YamlKindAttribute), false).FirstOrDefault() is YamlKindAttribute yamlKind)
-                {
-                    dynamic jobWrapper = jobObj;
-                    jobWrapper.Kind = yamlKind.KindName;
-                    jobWrapper.Metadata.Name = jobName;
-                    jobWrapper.Metadata.Description = objNode.SelectSingleNode("description")?.Value ?? string.Empty;
-
-                    switch (yamlKind.KindName)
-                    {
-                        case "cli":
-                            ConvertCliJob(methodMap, objNode, jobWrapper.Spec);
-                            break;
-                        default:
-                            Console.WriteLine($"Warning: The kind: '{yamlKind.KindName}' is not supported for method '{methodAttr}' in job '{jobName}'");
-                            break;
-                    }
-                    ConvertParametersToVariables(objNode, jobObj);
-                    using var writer = new StreamWriter(outPath);
-                    yamlSerializer.Serialize(writer, jobObj);
-                }
-                else
-                {
-                    Console.WriteLine($"Warning: Type '{methodMap.TypeName}' does not have a YamlKindAttribute for method '{methodAttr}' in job '{jobName}'");
-                }
+                convertV6.ConvertElement(objNode, relPath, outPath);
+                v6Jobs++;
+            }
+            else if (jamsObjects.Name == "Folders")
+            {
+                convertV6.ConvertElement(objNode, relPath, outPath);
+            }
+            else
+            {
+                Console.WriteLine($"Warning: The file {xmlFile} does not appear to be a valid JAMS export");
+                continue;
             }
         }
 
-    }
+        Console.WriteLine($"Examined {xmlFileCount} XML files.");
 
-    private static void ConvertCliJob(MethodMap methodMap, System.Xml.XmlNode xmlNode, Dacier.CliJobs.CliJob jobObj)
-    {
-        jobObj.Shell = methodMap.Shell ?? string.Empty;
-        jobObj.Script = "";
-        jobObj.Script = xmlNode.SelectSingleNode("source")?.Value ?? string.Empty;
-        jobObj.Result = "";
-        foreach (var arg in methodMap.args ?? Array.Empty<string>())
+        if (v7Jobs > 0)
         {
-            jobObj.Arguments.Add(arg);
+            Console.WriteLine($"Converted {v7Jobs} V7 jobs.");
+            convertV7.ReportMethodUsage();
         }
-    }
 
-
-    /// <summary>
-    /// Convert Parameters to Variables.
-    /// </summary>
-    /// <param name="xmlNode"></param>
-    /// <param name="target"></param>
-    private static void ConvertParametersToVariables(System.Xml.XmlNode xmlNode, object target)
-    {
-        var paramsNode = xmlNode.SelectSingleNode("parameters");
-        if (paramsNode == null) return;
-
-        var variablesProp = target as ISupportVariables;
-        if (variablesProp == null) return;
-
-        foreach (System.Xml.XmlNode param in paramsNode.ChildNodes)
+        if (v6Jobs > 0)
         {
-            if (param.NodeType != System.Xml.XmlNodeType.Element) continue;
-
-            var inherited = bool.Parse(param.Attributes?["inherited"]?.Value ?? "False");
-            if (inherited) continue;
-
-            var varObj = new VariableDefinition();
-            varObj.VariableName = param.Attributes?["name"]?.Value ?? "unknown";
-            switch (param.Attributes?["dataType"]?.Value ?? "Unspecified")
-            {
-                case "Date":
-                    varObj.DataType = DataType.DateTime;
-                    break;
-                case "int":
-                case "integer":
-                    varObj.DataType = DataType.Int;
-                    break;
-                case "bool":
-                case "boolean":
-                    varObj.DataType = DataType.Boolean;
-                    break;
-                default:
-                    varObj.DataType = DataType.String;
-                    break;
-            }
-            varObj.MaximumLength = int.Parse(param.Attributes?["length"]?.Value ?? "0");
-
-            foreach(var property in param.SelectSingleNode("properties")?.ChildNodes.OfType<System.Xml.XmlElement>() ?? Enumerable.Empty<System.Xml.XmlElement>())
-            {
-                Console.WriteLine($"Found property for parameter '{varObj.VariableName}': {property.Name} = {property.Value}");
-                var propName = property.Name;
-                var propValue = property.Value;
-            }   
-
-            variablesProp.VariableDefinitions.Add(varObj);
+            Console.WriteLine($"Converted {v6Jobs} V6 jobs.");
+            convertV6.ReportMethodUsage();
         }
     }
 }

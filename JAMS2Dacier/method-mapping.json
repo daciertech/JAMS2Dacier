@@ -3,13 +3,25 @@
         "MethodName": "Command",
         "TypeName": "Dacier.CliJobs.CliJob, Dacier.CliJobs",
         "Shell": "cmd",
-        "Args": [ ]
+        "Args": []
+    },
+    {
+        "MethodName": "CMD",
+        "TypeName": "Dacier.CliJobs.CliJob, Dacier.CliJobs",
+        "Shell": "cmd",
+        "Args": []
+    },
+    {
+        "MethodName": "PARSED",
+        "TypeName": "Dacier.CliJobs.CliJob, Dacier.CliJobs",
+        "Shell": "cmd",
+        "Args": []
     },
     {
         "MethodName": "UnixScript",
         "TypeName": "Dacier.CliJobs.CliJob, Dacier.CliJobs",
         "Shell": "",
-        "Args": [ ]
+        "Args": []
     },
     {
         "MethodName": "UnixShell",
@@ -19,6 +31,12 @@
     },
     {
         "MethodName": "PowerShell",
+        "TypeName": "Dacier.CliJobs.CliJob, Dacier.CliJobs",
+        "Shell": "powershell",
+        "Args": [ "-NoLogo", "-NoInteractive" ]
+    },
+    {
+        "MethodName": "PowerShellParsed",
         "TypeName": "Dacier.CliJobs.CliJob, Dacier.CliJobs",
         "Shell": "powershell",
         "Args": [ "-NoLogo", "-NoInteractive" ]
